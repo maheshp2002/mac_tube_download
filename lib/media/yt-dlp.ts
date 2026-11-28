@@ -57,12 +57,28 @@ type RawInfo = {
  *
  * Node is required for the current YouTube EJS challenge system.
  * Render already provides Node 24.x.
+ *
+ * Extractor args are never hardcoded here so both local and live environments
+ * work out of the box. When a POT provider (such as bgutil in start-production.mjs)
+ * or custom extractor configuration is desired, pass YTDLP_EXTRACTOR_ARGS or
+ * BGUTIL_BASE_URL in the environment.
  */
-const YTDLP_BASE_FLAGS = {
-  jsRuntimes: "node",
-  extractorArgs:
-    "youtube:player-client=mweb;youtubepot-bgutilhttp:base_url=http://127.0.0.1:4416",
-};
+function getBaseFlags(): Record<string, unknown> {
+  const configuredArgs = process.env.YTDLP_EXTRACTOR_ARGS?.trim();
+  if (configuredArgs) {
+    return { jsRuntimes: "node", extractorArgs: configuredArgs };
+  }
+
+  const bgutilUrl = process.env.BGUTIL_BASE_URL?.trim();
+  if (bgutilUrl) {
+    return {
+      jsRuntimes: "node",
+      extractorArgs: `youtube:player-client=mweb;youtubepot-bgutilhttp:base_url=${bgutilUrl.replace(/\/+$/, "")}`,
+    };
+  }
+
+  return { jsRuntimes: "node" };
+}
 
 export async function inspectMedia(url: string): Promise<MediaMetadata> {
   const result = await inspectWithFallback(url);
@@ -305,12 +321,10 @@ function isDirectProtocol(protocol?: string) {
 /**
  * Inspect media metadata.
  *
- * Node/EJS is enabled through YTDLP_BASE_FLAGS.
+ * Node/EJS is enabled through getBaseFlags().
  */
 async function inspectWithFallback(url: string) {
   const flags = {
-    ...YTDLP_BASE_FLAGS,
-
     dumpSingleJson: true,
     noWarnings: true,
     noPlaylist: true,
@@ -353,7 +367,7 @@ async function inspectWithFallback(url: string) {
 /**
  * Resolve a selected format into a direct media URL.
  *
- * Node/EJS is also enabled here through YTDLP_BASE_FLAGS.
+ * Node/EJS is also enabled here through getBaseFlags().
  */
 export async function resolveDirectMediaUrl(
   url: string,
@@ -362,8 +376,6 @@ export async function resolveDirectMediaUrl(
   const result = await runYtDlp(
     url,
     {
-      ...YTDLP_BASE_FLAGS,
-
       getUrl: true,
       noWarnings: true,
       noPlaylist: true,
@@ -402,10 +414,42 @@ export async function resolveDirectMediaUrl(
 /**
  * Execute yt-dlp.
  *
- * All callers pass their own flags, while YTDLP_BASE_FLAGS
- * ensures the required JS runtime is configured.
+ * All callers pass their own flags, while getBaseFlags()
+ * ensures the required JS runtime (and optional POT provider) is configured.
  */
 export async function runYtDlp(
+  url: string,
+  flags: Record<string, unknown>,
+  options?: Record<string, unknown>
+) {
+  const baseFlags = getBaseFlags();
+  const mergedFlags = {
+    ...baseFlags,
+    ...flags,
+  };
+
+  try {
+    return await spawnYtDlp(url, mergedFlags, options);
+  } catch (error) {
+    const canRetryWithoutExtractorArgs =
+      Boolean(baseFlags.extractorArgs) &&
+      flags.extractorArgs === undefined &&
+      error instanceof Error &&
+      /Requested format is not available|Only images are available/i.test(
+        error.message
+      );
+
+    if (canRetryWithoutExtractorArgs) {
+      const withoutExtractorArgs = { ...mergedFlags };
+      delete withoutExtractorArgs.extractorArgs;
+      return spawnYtDlp(url, withoutExtractorArgs, options);
+    }
+
+    throw error;
+  }
+}
+
+async function spawnYtDlp(
   url: string,
   flags: Record<string, unknown>,
   options?: Record<string, unknown>
@@ -413,10 +457,7 @@ export async function runYtDlp(
   const binary = resolveYtDlpBinary();
 
   const args = [
-    ...flagArguments({
-      ...YTDLP_BASE_FLAGS,
-      ...flags,
-    }),
+    ...flagArguments(flags),
     url,
   ];
 

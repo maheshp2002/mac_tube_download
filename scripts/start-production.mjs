@@ -16,23 +16,22 @@ const root =
  *   YouTube -> Cobalt
  *   Other   -> yt-dlp
  */
+const mediaMode =
+  process.env.MEDIA_MODE?.trim().toLowerCase() ??
+  (process.env.VERCEL ? "server" : "local");
+
+const rawDownloader =
+  process.env.YOUTUBE_DOWNLOADER?.trim().toLowerCase() ?? "ytdlp";
+
 const youtubeDownloader =
-  process.env.YOUTUBE_DOWNLOADER
-    ?.trim()
-    .toLowerCase() ?? "ytdlp";
+  rawDownloader === "yt-dlp" ? "ytdlp" : rawDownloader;
 
 let provider = null;
+let bgutilBaseUrl = process.env.BGUTIL_BASE_URL?.trim();
 
-/*
- * Start bgutil only when yt-dlp
- * is being used for YouTube.
- *
- * IMPORTANT:
- * yt-dlp is still installed and used
- * for Instagram/TikTok/etc. when
- * YouTube uses Cobalt.
- */
-if (
+if (mediaMode === "server") {
+  console.log("[media] Server mode enabled; skipping yt-dlp/bgutil startup.");
+} else if (
   youtubeDownloader ===
   "ytdlp"
 ) {
@@ -66,13 +65,16 @@ if (
     `[bgutil] Starting provider: ${providerServer}`
   );
 
+  const bgutilPort = process.env.BGUTIL_PORT?.trim() || "4416";
+  bgutilBaseUrl = bgutilBaseUrl || `http://127.0.0.1:${bgutilPort}`;
+
   provider =
     spawn(
       process.execPath,
       [
         providerServer,
         "--port",
-        "4416",
+        bgutilPort,
       ],
       {
         cwd: join(
@@ -171,6 +173,8 @@ const next =
 
       env: {
         ...process.env,
+
+        ...(bgutilBaseUrl ? { BGUTIL_BASE_URL: bgutilBaseUrl } : {}),
 
         PORT:
           process.env.PORT ??
